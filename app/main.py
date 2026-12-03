@@ -41,6 +41,10 @@ app.add_middleware(
 
 api = APIRouter(prefix="/api/v1")
 
+@app.get("/")
+def health_check():
+    return {"status": "ok"}
+
 
 api.include_router(predict.router)
 app.include_router(api)
