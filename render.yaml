@@ -1,0 +1,24 @@
+services:
+  - type: web
+    name: invoice-analytics-api
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.7
+      - key: DATABASE_URL
+        sync: false
+      - key: JWT_ACCESS_SECRET
+        sync: false
+      - key: OMP_NUM_THREADS
+        value: "1"
+      - key: OPENBLAS_NUM_THREADS
+        value: "1"
+      - key: PRODUCTS_COLLECTION
+        value: supplier_products
+      - key: PRODUCT_NAME_FIELD
+        value: productName
+      - key: TIMEZONE
+        value: Asia/Dhaka
