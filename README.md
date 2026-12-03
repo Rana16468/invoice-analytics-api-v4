@@ -12,7 +12,11 @@ copy .env.example .env      # then fill DATABASE_URL and JWT_ACCESS_SECRET
 uvicorn app.main:app --reload
 ```
 Swagger: http://localhost:8000/docs (click **Authorize**, paste the token). Deploy on **Render** with `render.yaml`
-(set `DATABASE_URL` and `JWT_ACCESS_SECRET` in the dashboard; the free plan has 512 MB RAM - the models are sized for it).
+(set `DATABASE_URL` and `JWT_ACCESS_SECRET` in the dashboard; `render.yaml` pins Python 3.12.7 and uses the single-threaded
+start command `OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 uvicorn app.main:app --host 0.0.0.0 --port $PORT`).
+The forecasting libraries load only when a forecast is first requested, Pandas is not required, and the per-process model
+cache is bounded to eight results. Scikit-learn remains required for the existing forecast models (and installs SciPy as
+a dependency); NumPy remains required by the forecasting and festival feature calculations.
 
 ## Auth
 `Authorization: Bearer <access token>` (the `Bearer ` prefix is optional). Signed with `JWT_ACCESS_SECRET` (the same secret your Node app uses).
@@ -56,7 +60,7 @@ The user id is read from claim `id` / `userId` / `user_id` / `_id` / `sub` (or `
 - `health`, `suggestedUseOfFunds`, `growthRoadmap` (30 days / 30-90 days / 3-12 months)
 
 ## How the forecasting works
-- Daily sales are aggregated in MongoDB (aggregation pipelines) per user, then modelled with NumPy / Pandas / scikit-learn.
+- Daily sales are aggregated in MongoDB (aggregation pipelines) per user, then modelled with NumPy / scikit-learn.
 - **Cold start** (< ~86 days): recent level x shrunk weekday pattern with a wide interval (`confidence: low`). From ~3 months: calendar models
   (weekday, festival features, damped trend; month-of-year once >= 1 year) - Ridge, Gradient Boosting, ensemble, weekday-level, moving average - chosen by rolling back-test per account.
 - **Festivals** (Bangladesh + global): Eid ul-Fitr, Eid ul-Adha, Pohela Boishakh, Durga Puja, Christmas, public holidays, Valentine's, Pohela Falgun, 11.11, Black Friday, 12.12, New Year's Eve, each with a shopping window.
