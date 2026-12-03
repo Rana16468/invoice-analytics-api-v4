@@ -194,6 +194,15 @@ class ProductInsightTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["weak"][0]["issue"], "LOW_MARGIN")
 
 
+class WeeklyVolatilityTests(unittest.TestCase):
+    def test_weekly_cv_uses_completed_interior_sunday_buckets(self):
+        start = date(2026, 1, 5)
+        dates = [start + timedelta(days=7 * i) for i in range(8)]
+        revenue = [100, 10, 20, 30, 40, 50, 60, 100]
+
+        self.assertAlmostEqual(advisor._weekly_cv(dates, revenue), (350**0.5) / 35)
+
+
 class FestivalCalendarTests(unittest.TestCase):
     def test_in_progress_event_is_included_and_cached_events_are_isolated(self):
         events = festivals.events_for_year(2026)
