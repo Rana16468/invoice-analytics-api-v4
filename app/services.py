@@ -1,20 +1,36 @@
 """Aggregation pipelines + business logic. All DB work is done with MongoDB aggregation."""
 from datetime import date, datetime, timedelta
 from math import ceil
+from threading import Lock
 from typing import Any, Optional
 
 import calendar as _cal
 
-import numpy as np
 from bson import ObjectId
 from fastapi import HTTPException
 from starlette.concurrency import run_in_threadpool
 
 from .config import settings
 from .db import get_db
-from . import festivals, ml
+from . import festivals
 from .forecast import trend_label
 from .utils import TZ, DateRange, Pagination, make_range, pct_change, slice_page
+
+_model_training_lock = Lock()
+
+
+def _train_products(*args):
+    from . import ml
+
+    with _model_training_lock:
+        return ml.train_products(*args)
+
+
+def _train_outlook(*args):
+    from . import ml
+
+    with _model_training_lock:
+        return ml.train_outlook(*args)
 
 
 # Amount still owed on an invoice (remainingBalnace, or full amount when UNPAID and no balance stored)
@@ -251,7 +267,7 @@ async def product_forecast(
     # model only the top-selling products (bounds CPU on small servers)
     top = sorted(info, key=lambda k: -sum(info[k]["qty"].values()))[:max_products]
     series = {pid: [float(info[pid]["qty"].get(k, 0)) for k in keys] for pid in top}
-    res = await run_in_threadpool(ml.train_products, str(user_id), unit, periods, mode, keys, future, series)
+    res = await run_in_threadpool(_train_products, str(user_id), unit, periods, mode, keys, future, series)
 
     out = []
     for pid in top:
@@ -347,7 +363,8 @@ def expense_baseline(stats: dict, dr: DateRange) -> float:
             full.append(stats["monthly"].get(m, 0.0))
         m = add_months(m, 1)
     if full:
-        return float(np.mean(full[-3:]))
+        recent = full[-3:]
+        return sum(recent) / len(recent)
     days = (dr.end_date - dr.start_date).days + 1
     if days < 30:  # under a month of data: bills (rent, salary...) are usually entered once, so do not scale them up
         return float(stats["total"])
@@ -366,7 +383,7 @@ async def compute_outlook(user_id: ObjectId, dr: DateRange, months: int, capital
     f_start = dr.end_date + timedelta(days=1)
     f_end = add_months(f_start.replace(day=1), months) - timedelta(days=1)  # whole calendar months; first may be partial
     future = [f_start + timedelta(days=i) for i in range((f_end - f_start).days + 1)]
-    res = await run_in_threadpool(ml.train_outlook, str(user_id), dates, future, rev, mode)
+    res = await run_in_threadpool(_train_outlook, str(user_id), dates, future, rev, mode)
 
     tr, tc = sum(rev[-90:]), sum(cost[-90:])
     cost_ratio = min(max(tc / tr, 0.0), 1.5) if tr > 0 else 0.0
