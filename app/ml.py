@@ -1,4 +1,4 @@
-"""Per-user forecasting engine (numpy + pandas + scikit-learn).
+"""Per-user forecasting engine (numpy + scikit-learn).
 
 For every request the engine trains models ON THAT USER'S OWN DATA, validates them with a rolling-origin
 backtest, picks the best model per metric, and caches the trained result (TTL) so identical data is not retrained.
@@ -12,10 +12,8 @@ import json
 import threading
 import time
 from datetime import datetime, timezone
-from typing import Optional
 
 import numpy as np
-import pandas as pd
 from sklearn.ensemble import GradientBoostingRegressor
 from sklearn.linear_model import Ridge
 from sklearn.pipeline import make_pipeline
@@ -54,7 +52,7 @@ class TTLCache:
             self._d[key] = (time.time() + self.ttl, value)
 
 
-_cache = TTLCache()
+_cache = TTLCache(maxsize=8, ttl=900)
 
 
 def _key(*parts) -> str:
@@ -63,18 +61,21 @@ def _key(*parts) -> str:
 
 # ------------------------------------------------------------------ features
 def calendar(dates: list, unit: str) -> np.ndarray:
-    idx = pd.DatetimeIndex(pd.to_datetime(list(dates)))
+    days = [d.date() if isinstance(d, datetime) else d for d in dates]
     cols: list = []
     if unit == "day":
-        dow = idx.dayofweek.to_numpy()
+        dow = np.fromiter((d.weekday() for d in days), dtype=int, count=len(days))
         cols += [(dow == k).astype(float) for k in range(7)]
-        cols += [np.sin(2 * np.pi * idx.month / 12), np.cos(2 * np.pi * idx.month / 12), idx.day.to_numpy() / 31.0]
+        month = np.fromiter((d.month for d in days), dtype=float, count=len(days))
+        day = np.fromiter((d.day for d in days), dtype=float, count=len(days))
+        cols += [np.sin(2 * np.pi * month / 12), np.cos(2 * np.pi * month / 12), day / 31.0]
     elif unit == "week":
-        w = idx.isocalendar().week.to_numpy().astype(float)
+        w = np.fromiter((d.isocalendar().week for d in days), dtype=float, count=len(days))
         cols += [np.sin(2 * np.pi * w / 52), np.cos(2 * np.pi * w / 52)]
     elif unit == "month":
-        cols += [np.sin(2 * np.pi * idx.month / 12), np.cos(2 * np.pi * idx.month / 12)]
-    base = np.column_stack(cols) if cols else np.empty((len(idx), 0))
+        month = np.fromiter((d.month for d in days), dtype=float, count=len(days))
+        cols += [np.sin(2 * np.pi * month / 12), np.cos(2 * np.pi * month / 12)]
+    base = np.column_stack(cols) if cols else np.empty((len(days), 0))
     return np.hstack([base, bucket_matrix(list(dates), unit)])
 
 
@@ -232,11 +233,12 @@ MIN_OUTLOOK_DAYS = 1   # cold start is handled by heuristics, not by refusing
 
 
 def _ofeat(dates: list, t: np.ndarray, use_month: bool, with_t: bool) -> np.ndarray:
-    idx = pd.DatetimeIndex(pd.to_datetime(list(dates)))
-    dow = idx.dayofweek.to_numpy()
+    days = [d.date() if isinstance(d, datetime) else d for d in dates]
+    dow = np.fromiter((d.weekday() for d in days), dtype=int, count=len(days))
     cols = [(dow == k).astype(float) for k in range(7)]
     if use_month:
-        cols += [np.sin(2 * np.pi * idx.month / 12), np.cos(2 * np.pi * idx.month / 12)]
+        month = np.fromiter((d.month for d in days), dtype=float, count=len(days))
+        cols += [np.sin(2 * np.pi * month / 12), np.cos(2 * np.pi * month / 12)]
     X = np.column_stack(cols)
     X = np.hstack([X, bucket_matrix(list(dates), "day")])
     return np.column_stack([t, X]) if with_t else X
@@ -259,10 +261,16 @@ def _outlook_candidates(y: np.ndarray, dates_all: list, o: int, h: int, cap: flo
     out["ensemble_cal"] = (out["ridge_cal"] + out["gbr_cal"]) / 2
 
     recent = float(np.mean(y[max(0, o - 28) : o]))
-    dow_hist = pd.Series(y[:o]).groupby(pd.DatetimeIndex(pd.to_datetime(dates_all[:o])).dayofweek).mean()
+    train_days = [d.date() if isinstance(d, datetime) else d for d in dates_all[:o]]
+    dow_hist = np.fromiter((d.weekday() for d in train_days), dtype=int, count=o)
     overall = float(np.mean(y[:o])) or 1.0
-    dow_idx = {k: float(v) / overall for k, v in dow_hist.items()}
-    fdow = pd.DatetimeIndex(pd.to_datetime(dates_all[o : o + h])).dayofweek
+    dow_idx = {
+        k: float(np.mean(y[:o][dow_hist == k])) / overall
+        for k in range(7)
+        if (dow_hist == k).any()
+    }
+    future_days = [d.date() if isinstance(d, datetime) else d for d in dates_all[o : o + h]]
+    fdow = [d.weekday() for d in future_days]
     out["dow_level"] = np.array([recent * dow_idx.get(int(k), 1.0) for k in fdow])
     out["moving_avg"] = np.full(h, recent)
     return {k: np.clip(v, 0.0, cap) for k, v in out.items()}
@@ -276,11 +284,13 @@ def _cold_forecast(y: np.ndarray, all_dates: list, h: int, cap: float) -> tuple:
     if n < 14:
         pred, name = np.full(h, recent), "cold_start_average"
     else:
-        dows = pd.DatetimeIndex(pd.to_datetime(all_dates[:n])).dayofweek.to_numpy()
+        history_days = [d.date() if isinstance(d, datetime) else d for d in all_dates[:n]]
+        dows = np.fromiter((d.weekday() for d in history_days), dtype=int, count=n)
         overall = float(np.mean(y)) or 1.0
         w = min(1.0, n / 56)  # trust the weekday pattern more as data grows
         idx = {k: 1 + (float(np.mean(y[dows == k])) / overall - 1) * w for k in range(7) if (dows == k).any()}
-        fdow = pd.DatetimeIndex(pd.to_datetime(all_dates[n : n + h])).dayofweek
+        future_days = [d.date() if isinstance(d, datetime) else d for d in all_dates[n : n + h]]
+        fdow = [d.weekday() for d in future_days]
         pred, name = np.array([recent * idx.get(int(k), 1.0) for k in fdow]), "cold_start_weekday_pattern"
     sd = max(float(np.std(window)), 0.15 * recent)
     return np.clip(pred, 0.0, cap), sd, name

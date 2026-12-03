@@ -1,10 +1,9 @@
 """Business logic of the three /predict endpoints. All data is scoped to the JWT user's id (done in services)."""
 import math
 from datetime import date, datetime, timedelta
+from statistics import mean, stdev
 from typing import Optional
 
-import numpy as np
-import pandas as pd
 from bson import ObjectId
 
 from . import festivals
@@ -394,9 +393,15 @@ def _nice(v: float) -> float:
 
 
 def _weekly_cv(dates: list, rev: list) -> Optional[float]:
-    s = pd.Series(rev, index=pd.DatetimeIndex(pd.to_datetime(dates))).resample("W-SUN").sum()
-    s = s.iloc[1:-1] if len(s) > 2 else s
-    return float(s.std() / s.mean()) if len(s) >= 6 and s.mean() > 0 else None
+    weekly: dict[date, float] = {}
+    for day, amount in zip(dates, rev):
+        day = day.date() if isinstance(day, datetime) else day
+        sunday = day + timedelta(days=6 - day.weekday())
+        weekly[sunday] = weekly.get(sunday, 0.0) + amount
+    totals = [weekly[sunday] for sunday in sorted(weekly)]
+    totals = totals[1:-1] if len(totals) > 2 else totals
+    average = mean(totals) if totals else 0.0
+    return stdev(totals) / average if len(totals) >= 6 and average > 0 else None
 
 
 async def advisory_report(user_id: ObjectId, cash: Optional[float], lang: str) -> dict:
